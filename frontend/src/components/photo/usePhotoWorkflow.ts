@@ -816,6 +816,7 @@ export function usePhotoWorkflow() {
               return {
                 ...prev,
                 session_revision: res.session_revision,
+                cloud_status: "extracted",
                 extraction: res.extraction,
                 ocr_evidence: res.ocr_evidence,
                 out_of_quad_instances: res.out_of_quad_instances,
@@ -1080,6 +1081,7 @@ export function usePhotoWorkflow() {
           return {
             ...prev,
             session_revision: res.session_revision,
+            cloud_status: "extracted",
             extraction: res.extraction,
             ocr_evidence: res.ocr_evidence,
             out_of_quad_instances: res.out_of_quad_instances,
