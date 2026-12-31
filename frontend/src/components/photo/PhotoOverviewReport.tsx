@@ -220,7 +220,7 @@ export function PhotoOverviewReport({
         lastCalcSnapshot.extraCopies !== optControls.extraCopies),
   );
 
-  const missingOcr = !session.extraction && !isSyntheticSession && !isPiiHold;
+  const missingOcr = !session.extraction?.instances?.length && !isSyntheticSession && !isPiiHold;
   const missingPockets = pockets.length === 0 && !isSyntheticSession;
 
   const underlayUrl = useMemo(() => {
@@ -229,7 +229,7 @@ export function PhotoOverviewReport({
   }, [foilCorners, isSyntheticSession, session.session_id, showPhotoUnderlay]);
 
   const fieldRows: FieldGlanceRow[] = useMemo(() => {
-    const hasExtraction = Boolean(session.extraction);
+    const hasExtraction = Boolean(session.extraction?.instances?.length);
     const evidence = session.ocr_evidence ?? [];
     const instances = isSyntheticSession
       ? (session.snapshot?.instances ?? session.extraction?.instances ?? [])
@@ -795,7 +795,7 @@ export function PhotoOverviewReport({
               <div className="space-y-2">
                 <div className="space-y-0.5">
                   <h2 className="font-sans text-sm font-semibold tracking-[-0.025em] text-[#F5F6F7]">
-                    Read the printed labels first
+                    {session.cloud_status === "extraction_failed" ? "Label extraction failed" : "Read the printed labels first"}
                   </h2>
                   <p className="text-xs text-[#8F939D]">
                     Extract drug name, strength, batch, and expiry from the foil photo to run the
@@ -1715,7 +1715,7 @@ export function PhotoOverviewReport({
                     >
                       {safePrimaryText || (
                         <span className="text-[#8F939D]">
-                          {!session.extraction && !isSyntheticSession
+                          {!session.extraction?.instances?.length && !isSyntheticSession
                             ? "Not read yet"
                             : row.count > 0
                               ? "Unreadable or partial text (inspect crop)"
@@ -1727,7 +1727,7 @@ export function PhotoOverviewReport({
                 })()}
                 <div className="flex flex-wrap items-center gap-x-2 text-xs text-[#8F939D]">
                   <span className="font-mono-tech tabular-nums">
-                    {!session.extraction && !isSyntheticSession
+                    {!session.extraction?.instances?.length && !isSyntheticSession
                       ? "Run Gemini OCR to read"
                       : row.count === 0
                         ? "0 copies"

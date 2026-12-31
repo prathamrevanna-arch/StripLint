@@ -1245,6 +1245,19 @@ def _compute_smart_review(session: PhotoSession) -> dict[str, Any] | None:
     return sr.model_dump(mode="json")
 
 
+def _empty_extraction_error(issues: str) -> HTTPException:
+    """Return actionable, public messages without echoing upstream payloads."""
+    if any(x in issues for x in ("permission_denied", "api_key_invalid", "api key not valid")):
+        return HTTPException(503, "Gemini rejected the server credential. The operator must check the API key and permissions before retrying.")
+    if "quota_exhausted" in issues or "rate_limit" in issues:
+        return HTTPException(429, "Gemini quota or rate limit reached. Retry after capacity is available.")
+    if "timeout" in issues or "deadline" in issues:
+        return HTTPException(504, "Gemini timed out. Retry label extraction.")
+    if "operational error" in issues or "unsupported_model" in issues:
+        return HTTPException(502, "Gemini could not complete label extraction. Check the service and model configuration.")
+    return HTTPException(422, "No label occurrences returned. Check the printed foil photo and retry.")
+
+
 def _serialize_session(session: PhotoSession) -> dict[str, Any]:
     if session.source_kind == "synthetic" and session.preset is not None:
         sim = build_canonical_synthetic_simulation(
@@ -1419,6 +1432,8 @@ def _serialize_session(session: PhotoSession) -> dict[str, Any]:
             "event_cells": {e.event_id: list(e.outgoing_cells) for e in events},
         }
 
+    # Older persisted uploads can contain a failed response marked as extracted.
+    empty = session.extraction is not None and not session.extraction.instances
     return {
         "session_id": session.session_id,
         "sample_id": session.local_demo_id or session.session_id,
@@ -1426,7 +1441,7 @@ def _serialize_session(session: PhotoSession) -> dict[str, Any]:
         "label": session.label,
         "source_kind": session.source_kind,
         "pii_hold": session.pii_hold,
-        "cloud_status": session.cloud_status,
+        "cloud_status": "extraction_failed" if empty else session.cloud_status,
         "session_revision": session.session_revision,
         "has_front": session.has_front(),
         "has_ruler": session.has_ruler(),
@@ -1447,7 +1462,7 @@ def _serialize_session(session: PhotoSession) -> dict[str, Any]:
         "seam_polylines": session.seam_polylines,
         "topology_validation": session.topology_validation,
         "ruler_summary": _serialize_ruler_for_ui(session),
-        "extraction": _serialize_extract_with_digest(session.extraction),
+        "extraction": None if empty else _serialize_extract_with_digest(session.extraction),
         "ocr_evidence": session.ocr_evidence,
         "out_of_quad_instances": session.out_of_quad_instances,
         "saved_review": session.saved_review,
@@ -1477,7 +1492,7 @@ def _run_session_handoff(session: PhotoSession, bundle_dict: dict[str, Any]) -> 
         raise ReviewerWorkflowError(
             f"{session.session_id} has no authorized extraction (EXCLUDED_PENDING_PII_CONFIRMATION)."
         )
-    if session.extraction is None:
+    if not session.extraction or not session.extraction.instances:
         raise ReviewerWorkflowError(
             f"{session.session_id} has no extraction yet. Run extraction first."
         )
@@ -2193,6 +2208,15 @@ async def extract_session_foil(
                     detail = "Cloud extraction could not run due to missing credentials or configuration."
                 raise HTTPException(status_code=503, detail=detail)
 
+            if not ext.instances:
+                # A failed retry must never erase an earlier usable revision.
+                if session.extraction is None or not session.extraction.instances:
+                    session.cloud_status = "extraction_failed"
+                    session.extraction = None
+                    session.ocr_evidence = []
+                    session_store.persist_session(session)
+                raise _empty_extraction_error(issues_joined)
+
             session.extraction = ext
             session.cloud_status = "extracted"
             session.ocr_evidence = [
@@ -2715,7 +2739,8 @@ def auto_analyze_session(
         )
         ruler_stage = "done" if ruler_ui.get("reliable") else "warn"
 
-        if session.pii_hold or session.extraction is None:
+        missing = session.extraction is None or not session.extraction.instances
+        if session.pii_hold or missing:
             reason_code = (
                 "EXCLUDED_PENDING_PII_CONFIRMATION" if session.pii_hold else "EXTRACTION_REQUIRED"
             )
@@ -2728,7 +2753,7 @@ def auto_analyze_session(
                 "session_id": session.session_id,
                 "session_revision": expected_rev,
                 "pii_hold": session.pii_hold,
-                "extraction_missing": session.extraction is None,
+                "extraction_missing": missing,
                 "message": summary_msg,
                 "ruler_result": ruler_ui,
                 "orientation_ranking": session.orientation_ranking,

@@ -909,3 +909,47 @@ def test_single_file_over_10_mib_rejected_on_multipart_sessions() -> None:
     assert r.status_code == 413
     assert "uploaded image exceeds" in r.json()["detail"].lower()
 
+
+
+@pytest.mark.parametrize(
+    ("issue", "status", "hint"),
+    [
+        ("Pass 1 operational error (permission_denied): API_KEY_INVALID private-detail", 503, "credential"),
+        ("Pass 1 operational error (quota_exhausted): private-detail", 429, "quota"),
+        ("Pass 1 operational error (timeout): private-detail", 504, "timed out"),
+        ("No labels visible", 422, "printed foil"),
+    ],
+)
+def test_empty_extraction_cannot_produce_placeholder_report(
+    monkeypatch: pytest.MonkeyPatch, issue: str, status: int, hint: str
+) -> None:
+    upload = client.post("/photo/sessions", files={"foil": ("foil.png", _make_foil_png(), "image/png")})
+    sid = upload.json()["session_id"]
+    path = f"/photo/sessions/{sid}"
+    session = pw.session_store.get_session(sid)
+    good = _make_mock_extract(sid, session.foil_bytes)
+    empty = good.model_copy(update={"instances": [], "unresolved_issues": [issue]})
+    fake = AsyncMock(side_effect=[empty, good])
+    monkeypatch.setattr(pw, "extract", fake)
+    failed = client.post(path + "/extract", json={"source_authorized": True})
+    assert failed.status_code == status
+    assert hint in failed.json()["detail"]
+    assert "private-detail" not in failed.text
+    assert client.get(path).json()["cloud_status"] == "extraction_failed"
+    assert client.get(path).json()["extraction"] is None
+
+    # Sessions saved by the previous release may still contain an empty response.
+    session = pw.session_store.get_session(sid)
+    session.extraction = empty
+    session.cloud_status = "extracted"
+    pw.session_store.persist_session(session)
+    assert client.get(path).json()["extraction"] is None
+    analysis = client.post(path + "/auto-analyze", json={})
+    assert analysis.status_code == 200
+    assert analysis.json()["extraction_missing"]
+    assert not analysis.json().get("optimization")
+    retry = client.post(path + "/extract", json={"source_authorized": True})
+    assert retry.status_code == 200
+    assert retry.json()["ocr_evidence"]
+    assert client.get(path).json()["cloud_status"] == "extracted"
+
